@@ -1,15 +1,23 @@
 import processing.sound.*;
 import processing.core.*;
 import java.util.Random;  // Para generar patrones aleatorios
+import java.util.concurrent.Semaphore;
 
 // Para conectar con el server
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.io.*;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 // Servidor funciones ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 
 String SERVIDOR = "http://localhost:5000";   // en la tablet será la IP de la netbook
+String ID_TABLET = "tablet1";   // pon un nombre distinto en cada tablet
+
+int contadorVotos = 0;
+ConcurrentLinkedQueue<String> pendientes = new ConcurrentLinkedQueue<String>();
+boolean hiloIniciado = false;
+Semaphore hayPendientes = new Semaphore(0);
 
 String peticion(String metodo, String ruta, String cuerpo) {
   try {
@@ -40,7 +48,10 @@ String peticion(String metodo, String ruta, String cuerpo) {
 
 void cargarDelServidor() {
   String texto = peticion("GET", "/resultados", null);
-  if (texto == null) return;                    // sin servidor: se queda con lo local
+  if (texto != null) actualizarDesde(texto);
+}
+
+void actualizarDesde(String texto) {
   JSONObject json = parseJSONObject(texto);
   JSONArray filas = json.getJSONArray("resultados");
   for (int i = 0; i < 10; i++) {
@@ -52,7 +63,42 @@ void cargarDelServidor() {
     }
     totalRespuestas[i] = suma;
   }
-  println("Resultados cargados del servidor");
+}
+
+void enviarVoto(int p, int o) {
+  contadorVotos++;
+  String id = ID_TABLET + "-" + System.currentTimeMillis() + "-" + contadorVotos;
+  JSONObject voto = new JSONObject();
+  voto.setString("id", id);
+  voto.setInt("pregunta", p);
+  voto.setInt("opcion", o);
+  voto.setString("tablet", ID_TABLET);
+  pendientes.add(voto.toString());
+  hayPendientes.release();  // Señalar que hay un voto pendiente
+}
+
+void procesarPendientes() { // Constantemente corriendo para ir subiendo los pendientes al servidor
+  while (true) {
+    hayPendientes.acquireUninterruptibly();  // Esperar hasta que haya un voto pendiente
+    String voto = pendientes.peek();
+    if (voto == null) {
+      esperar(200);
+      continue;
+    }
+    String respuesta = peticion("POST", "/votar", voto);
+    if (respuesta != null) {
+      pendientes.poll();             // se envió bien: sacarlo de la cola
+      if (pendientes.isEmpty()) actualizarDesde(respuesta);
+    } else {
+      esperar(2000);            // falló: esperar y reintentar el mismo
+      hayPendientes.release();  // Señalar que hay un voto pendiente para reintentar
+    }
+  }
+}
+
+void esperar(int ms) {
+  try {Thread.sleep(ms);}
+  catch (InterruptedException e){}
 }
 
 // ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -96,19 +142,6 @@ String[] preguntas = {
   "¿Quién es de escuela pública?",
   "¿Quién tiene varios hijos de distintos padres o madres?",
   "¿Quién no tiene trabajo?"
-};
-
-String[] fileNames = {
-  "respuestas_0.txt",
-  "respuestas_1.txt",
-  "respuestas_2.txt",
-  "respuestas_3.txt",
-  "respuestas_4.txt",
-  "respuestas_5.txt",
-  "respuestas_6.txt",
-  "respuestas_7.txt",
-  "respuestas_8.txt",
-  "respuestas_9.txt"
 };
 
 int[][] respuestas = new int[10][4]; // Contador para cada opción en cada pregunta
@@ -194,6 +227,10 @@ void setup() {
   cargarImagenes(); // Cargar las imágenes
 
   thread("cargarDelServidor"); // Cargar respuestas desde el servidor en un hilo separado para no bloquear la interfaz
+  if (!hiloIniciado) {
+    hiloIniciado = true;
+    thread("procesarPendientes");
+  }
 
   botonObjetivoX = width / 2 - botonObjetivoAncho/2;
   botonObjetivoY = height / 2 + 50;
@@ -281,7 +318,7 @@ void mousePressed() {
     }
   } 
   
-  if (enPantallaInicio) {
+  else if (enPantallaInicio) {
     if (mouseX > width / 2 - width*875/96/100 && mouseX < width / 2 + width*875/96/100 && mouseY > height * 0.55 - height*25/9/100 && mouseY < height * 0.55 + height*25/9/100) {
       enPantallaInicio = false;
     } else if (mouseX >= button2X - buttonWidth / 2 && mouseX <= button2X + buttonWidth / 2 &&
@@ -292,14 +329,14 @@ void mousePressed() {
   } 
 
   // Si se esta en la pantalla del objetivo
-  if (enPantallaObjetivo) {
+  else if (enPantallaObjetivo) {
     if (mouseX >= buttonXVolver - buttonWidthVolver / 2 && mouseX <= buttonXVolver + buttonWidthVolver / 2 && mouseY >= buttonYVolver - buttonHeightVolver / 2 && mouseY <= buttonYVolver + buttonHeightVolver / 2) {
       enPantallaObjetivo = false;
       enPantallaInicio = true;
     }
   }
 
-  if (!mostrarResultados && preguntaActual < preguntas.length) {
+  else if (!mostrarResultados && preguntaActual < preguntas.length) {
     if (!opcionSeleccionada && !audios[preguntaActual].isPlaying()) {  // Asegurarse de que no se ha seleccionado una opción aún
       for (int i = 0; i < 4; i++) {
         float imgWidth = width*605/48/100; // Ancho fijo para las imágenes
@@ -314,7 +351,11 @@ void mousePressed() {
           respuestas[preguntaActual][i]++;
           totalRespuestas[preguntaActual]++;
           tiempoSeleccion = millis();
+
+          enviarVoto(preguntaActual, i); // Enviar el voto al servidor
+
           mostrarResultados = true;
+          
           pitchOffset = max(minPitch, pitchOffset - 0.025); // Reducir pitch (más grave)
           updatePitch();  // Actualizar el pitch de los audios
 //-------------------------------------------------------------------pitch-------------------------------------------------
