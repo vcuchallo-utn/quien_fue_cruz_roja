@@ -30,7 +30,8 @@ def crear_db():
             pregunta INTEGER NOT NULL,
             opcion INTEGER NOT NULL,
             tablet TEXT NOT NULL,
-            momento REAL NOT NULL
+            duracion_voto REAL NOT NULL,
+            momento TEXT DEFAULT (datetime('now', 'localtime'))
         )
     """)
 
@@ -43,13 +44,13 @@ def crear_db():
     conexion.commit()
     return conexion
 
-def registrar_voto(id_voto, pregunta, opcion, tablet):
+def registrar_voto(id_voto, pregunta, opcion, tablet, duracion_voto):
     """Devuelve True si el voto es nuevo, False si ya estaba (se repite)"""
     with candado:
         try:
             db.execute(
-                "INSERT INTO registro (id, pregunta, opcion, tablet, momento) VALUES (?,?,?,?,?)", 
-                (id_voto, pregunta, opcion, tablet, time.time())
+                "INSERT INTO registro (id, pregunta, opcion, tablet, duracion_voto) VALUES (?,?,?,?,?)", 
+                (id_voto, pregunta, opcion, tablet, duracion_voto)
             )
         except sqlite3.IntegrityError:
             db.rollback()
@@ -102,6 +103,7 @@ class Manejador(BaseHTTPRequestHandler):
             pregunta = int(datos["pregunta"])
             opcion = int(datos["opcion"])
             tablet = str(datos.get("tablet", ""))
+            duracion_voto = float(datos.get("duracion_voto", 0))
         except(ValueError, KeyError, TypeError):
             self.responder(400, error("datos invalidos"))
             return
@@ -109,7 +111,7 @@ class Manejador(BaseHTTPRequestHandler):
             self.responder(400, error("pregunta u opcion fuera de rango"))
             return
 
-        nuevo = registrar_voto(id_voto,pregunta,opcion,tablet)
+        nuevo = registrar_voto(id_voto,pregunta,opcion,tablet,duracion_voto)
         respuesta = leer_resultados()
         respuesta["duplicado"] = not nuevo
         self.responder(200, respuesta)

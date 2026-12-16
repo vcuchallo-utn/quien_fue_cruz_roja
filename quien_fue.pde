@@ -2,8 +2,66 @@ import processing.sound.*;
 import processing.core.*;
 import java.util.Random;  // Para generar patrones aleatorios
 
-  String textoFinal =  "A lo largo de esta experiencia, has tomado decisiones basadas en una imagen, en un conjunto de rostros y en una pregunta. Quizás, sin darte cuenta, te has dejado llevar por características visibles: una sonrisa, la ropa, el peinado, o la expresión. Este es un reflejo de cómo, a diario, formamos juicios instantáneos de quienes nos rodean. Estos prejuicios, aunque sutiles, afectan nuestras interacciones. Decidimos cómo tratamos a los demás, a quiénes damos oportunidades y quiénes nos parecen confiables, todo en cuestión de segundos. Nuestro propósito es ayudarte a ser consciente de ellos.";
-  float textoFinalx;
+// Para conectar con el server
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.io.*;
+
+// Servidor funciones ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+String SERVIDOR = "http://localhost:5000";   // en la tablet será la IP de la netbook
+
+String peticion(String metodo, String ruta, String cuerpo) {
+  try {
+    URL url = new URL(SERVIDOR + ruta);
+    HttpURLConnection con = (HttpURLConnection) url.openConnection();
+    con.setConnectTimeout(2000);
+    con.setReadTimeout(2000);
+    con.setRequestMethod(metodo);
+    if (cuerpo != null) {
+      con.setDoOutput(true);
+      con.setRequestProperty("Content-Type", "application/json");
+      OutputStream os = con.getOutputStream();
+      os.write(cuerpo.getBytes("UTF-8"));
+      os.close();
+    }
+    if (con.getResponseCode() != 200) return null;
+    BufferedReader br = new BufferedReader(new InputStreamReader(con.getInputStream(), "UTF-8"));
+    StringBuilder sb = new StringBuilder();
+    String linea;
+    while ((linea = br.readLine()) != null) sb.append(linea);
+    br.close();
+    return sb.toString();
+  } catch (Exception e) {
+    println("Error de red: " + e.getMessage());
+    return null;
+  }
+}
+
+void cargarDelServidor() {
+  String texto = peticion("GET", "/resultados", null);
+  if (texto == null) return;                    // sin servidor: se queda con lo local
+  JSONObject json = parseJSONObject(texto);
+  JSONArray filas = json.getJSONArray("resultados");
+  for (int i = 0; i < 10; i++) {
+    JSONArray fila = filas.getJSONArray(i);
+    int suma = 0;
+    for (int j = 0; j < 4; j++) {
+      respuestas[i][j] = fila.getInt(j);
+      suma += respuestas[i][j];
+    }
+    totalRespuestas[i] = suma;
+  }
+  println("Resultados cargados del servidor");
+}
+
+// ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+
+
+
+String textoFinal =  "A lo largo de esta experiencia, has tomado decisiones basadas en una imagen, en un conjunto de rostros y en una pregunta. Quizás, sin darte cuenta, te has dejado llevar por características visibles: una sonrisa, la ropa, el peinado, o la expresión. Este es un reflejo de cómo, a diario, formamos juicios instantáneos de quienes nos rodean. Estos prejuicios, aunque sutiles, afectan nuestras interacciones. Decidimos cómo tratamos a los demás, a quiénes damos oportunidades y quiénes nos parecen confiables, todo en cuestión de segundos. Nuestro propósito es ayudarte a ser consciente de ellos.";
+float textoFinalx;
 
 //sonidos
 SoundFile[] players;  // Reproductores de audio
@@ -60,7 +118,8 @@ boolean mostrarResultados = false;
 boolean enPantallaInicio = false;
 boolean enPantallaBienvenida = true; // Variable para controlar la pantalla de bienvenida
 boolean pantallaFinalMostrada = false; // Para verificar si ya mostramos la pantalla final
-boolean pantallaObjetivo = false;
+boolean enPantallaObjetivo = false;
+boolean enPantallaCreditos = false; // Para verificar si ya mostramos la pantalla de créditos
 
 boolean opcionSeleccionada = false;
 int opcionSeleccionadaIndex = -1; // Índice de la opción seleccionada
@@ -133,7 +192,8 @@ void setup() {
   }
   
   cargarImagenes(); // Cargar las imágenes
-  cargarRespuestasPrevias(); // Cargar respuestas previas desde los archivos
+
+  thread("cargarDelServidor"); // Cargar respuestas desde el servidor en un hilo separado para no bloquear la interfaz
 
   botonObjetivoX = width / 2 - botonObjetivoAncho/2;
   botonObjetivoY = height / 2 + 50;
@@ -150,15 +210,21 @@ void draw() {
 
   if (enPantallaBienvenida) {
     mostrarPantallaBienvenida(); //CAMBIAR A PANTALLA FINAL PARA CORREGIR PANTALLA FINAL
-  } else if (enPantallaInicio) {
+  } 
+  else if (enPantallaInicio) {
     mostrarPantallaInicio(); //CAMBIAR A PANTALLA FINAL PARA CORREGIR PANTALLA FINAL
     if (reproducirMusica==false) {
       reproducirMusica();
       reproducirMusica=true;
     }
-  } else if (pantallaObjetivo) {
-    pantallaObjetivo();
-  } else if (preguntaActual < preguntas.length) {
+  } 
+  else if (enPantallaObjetivo) {
+    mostrarPantallaObjetivo();
+  } 
+  else if (enPantallaCreditos) {
+    mostrarPantallaCreditos();
+  } 
+  else if (preguntaActual < preguntas.length) {
     
     // Reproducir el audio solo si se acaba de cambiar de pregunta
     mostrarPregunta();
@@ -184,13 +250,79 @@ void draw() {
     mostrarPantallaFinal();
     }
     
-  players[0].amp(volumen);
-  players[1].amp(volumen);
-  players[2].amp(volumen);
-  players[3].amp(volumen);
-   //<>//
+  for(int i = 0; i < players.length; i++) {
+    players[i].amp(volumen); 
+  }
+}
+
+void mousePressed() {
+  float buttonWidthVolver = width * 875 / 49 / 100;  // Ancho del botón
+  float buttonHeightVolver = height * 50 / 9 / 100;  // Alto del botón
+
+  // Coordenadas del centro del botón
+  float buttonXVolver = width / 2;   // Centro en X del botón
+  float buttonYVolver = height * 0.8; // Centro en Y del botón
+
+
+  // Tamaños de los botones
+  float buttonWidth = width * 875 / 49 / 100;
+  float buttonHeight = height * 50 / 9 / 100;
+
+  // Coordenadas del segundo botón
+  float button2X = width / 2;
+  float button2Y = height * 0.65;
+
+  if (enPantallaBienvenida) {
+    enPantallaBienvenida = false; 
+    enPantallaInicio = true; 
+    // Parar el audio actual
+    if (sonidoBienvenida.isPlaying()) {
+      sonidoBienvenida.stop(); //detener el audio actual
+    }
+  } 
   
-  
+  if (enPantallaInicio) {
+    if (mouseX > width / 2 - width*875/96/100 && mouseX < width / 2 + width*875/96/100 && mouseY > height * 0.55 - height*25/9/100 && mouseY < height * 0.55 + height*25/9/100) {
+      enPantallaInicio = false;
+    } else if (mouseX >= button2X - buttonWidth / 2 && mouseX <= button2X + buttonWidth / 2 &&
+      mouseY >= button2Y - buttonHeight / 2 && mouseY <= button2Y + buttonHeight / 2) {
+      enPantallaObjetivo = true;
+      enPantallaInicio = false;
+    }
+  } 
+
+  // Si se esta en la pantalla del objetivo
+  if (enPantallaObjetivo) {
+    if (mouseX >= buttonXVolver - buttonWidthVolver / 2 && mouseX <= buttonXVolver + buttonWidthVolver / 2 && mouseY >= buttonYVolver - buttonHeightVolver / 2 && mouseY <= buttonYVolver + buttonHeightVolver / 2) {
+      enPantallaObjetivo = false;
+      enPantallaInicio = true;
+    }
+  }
+
+  if (!mostrarResultados && preguntaActual < preguntas.length) {
+    if (!opcionSeleccionada && !audios[preguntaActual].isPlaying()) {  // Asegurarse de que no se ha seleccionado una opción aún
+      for (int i = 0; i < 4; i++) {
+        float imgWidth = width*605/48/100; // Ancho fijo para las imágenes
+        float imgHeight = height*1045/18/100; // Mantener la relación de aspecto
+        float x = (width - (4 * imgWidth +  3*50*margen)) / 2 + i * (imgWidth + margen*50); // Centrar imágenes
+        float y = height * 0.3; // Posición vertical de las imágenes
+        
+        //tocar imagenes
+        if (mouseX > x && mouseX < x + imgWidth && mouseY > y && mouseY < y + imgHeight) {
+          opcionSeleccionada = true;
+          opcionSeleccionadaIndex = i;
+          respuestas[preguntaActual][i]++;
+          totalRespuestas[preguntaActual]++;
+          tiempoSeleccion = millis();
+          mostrarResultados = true;
+          pitchOffset = max(minPitch, pitchOffset - 0.025); // Reducir pitch (más grave)
+          updatePitch();  // Actualizar el pitch de los audios
+//-------------------------------------------------------------------pitch-------------------------------------------------
+          break;
+        }
+      }
+    }
+  } 
 }
 
 void cargarImagenes() {
@@ -232,9 +364,7 @@ void mostrarPantallaBienvenida() {
   }
 }
 
-
-
-void pantallaObjetivo() {
+void mostrarPantallaObjetivo() {
   // Fondo
   image(background3, 0, 0, width, height);
   textAlign(CENTER, CENTER);
@@ -395,6 +525,9 @@ void mostrarPregunta() {
   }
 }
 
+void mostrarPantallaCreditos(){
+
+}
 
 void mostrarPantallaFinal() {
   
@@ -404,8 +537,9 @@ void mostrarPantallaFinal() {
   float imgHeight = imgWidth*aspectRatio; // Mantener la relación de aspecto (484:717)
   
   if (!pantallaFinalMostrada) {
-  pantallaFinalMostrada = true;
-  tiempoPantallaFinal = millis(); // Guardar el tiempo cuando se muestra la pantalla final
+    thread("cargarDelServidor");
+    pantallaFinalMostrada = true;
+    tiempoPantallaFinal = millis(); // Guardar el tiempo cuando se muestra la pantalla final
   }
   
   for (int i = 0; i < 10; i++){ 
@@ -473,106 +607,13 @@ void mostrarPantallaFinal() {
         players[i].stop();
       }
     preguntaActual = 0; // Reiniciar las preguntas
-    cargarRespuestasPrevias(); // Recargar respuestas previas
+    
     reproducirMusica=false;
     pantallaFinalMostrada = false; // Restablecer para la próxima vez
     setup();
   }
       
   }
-
-void mousePressed() {
-  float buttonWidthVolver = width * 875 / 49 / 100;  // Ancho del botón
-  float buttonHeightVolver = height * 50 / 9 / 100;  // Alto del botón
-
-  // Coordenadas del centro del botón
-  float buttonXVolver = width / 2;   // Centro en X del botón
-  float buttonYVolver = height * 0.8; // Centro en Y del botón
-
-
-  // Tamaños de los botones
-  float buttonWidth = width * 875 / 49 / 100;
-  float buttonHeight = height * 50 / 9 / 100;
-
-  // Coordenadas del segundo botón
-  float button2X = width / 2;
-  float button2Y = height * 0.65;
-
-  if (pantallaObjetivo) {
-    if (mouseX >= buttonXVolver - buttonWidthVolver / 2 && mouseX <= buttonXVolver + buttonWidthVolver / 2 && mouseY >= buttonYVolver - buttonHeightVolver / 2 && mouseY <= buttonYVolver + buttonHeightVolver / 2) {
-      pantallaObjetivo = false;
-      enPantallaInicio = true;
-    }
-  }
-
-  if (enPantallaBienvenida) {
-    enPantallaBienvenida = false; 
-    enPantallaInicio = true; 
-    // Parar el audio actual
-    if (sonidoBienvenida.isPlaying()) {
-      sonidoBienvenida.stop(); //detener el audio actual
-    }
-  } else if (enPantallaInicio) {
-    if (mouseX > width / 2 - width*875/96/100 && mouseX < width / 2 + width*875/96/100 && mouseY > height * 0.55 - height*25/9/100 && mouseY < height * 0.55 + height*25/9/100) {
-      enPantallaInicio = false;
-    } else if (mouseX >= button2X - buttonWidth / 2 && mouseX <= button2X + buttonWidth / 2 &&
-      mouseY >= button2Y - buttonHeight / 2 && mouseY <= button2Y + buttonHeight / 2) {
-      pantallaObjetivo = true;
-      enPantallaInicio = false;
-    }
-  } else if (!mostrarResultados && preguntaActual < preguntas.length) {
-    if (!opcionSeleccionada && !audios[preguntaActual].isPlaying()) {  // Asegurarse de que no se ha seleccionado una opción aún
-      for (int i = 0; i < 4; i++) {
-        float imgWidth = width*605/48/100; // Ancho fijo para las imágenes
-        float imgHeight = height*1045/18/100; // Mantener la relación de aspecto
-        float x = (width - (4 * imgWidth +  3*50*margen)) / 2 + i * (imgWidth + margen*50); // Centrar imágenes
-        float y = height * 0.3; // Posición vertical de las imágenes
-        
-        //tocar imagenes
-        if (mouseX > x && mouseX < x + imgWidth && mouseY > y && mouseY < y + imgHeight) {
-          opcionSeleccionada = true;
-          opcionSeleccionadaIndex = i;
-          respuestas[preguntaActual][i]++;
-          totalRespuestas[preguntaActual]++;
-          tiempoSeleccion = millis();
-          mostrarResultados = true;
-          guardarRespuestas(); // Guardar respuestas en archivo
-          pitchOffset = max(minPitch, pitchOffset - 0.025); // Reducir pitch (más grave)
-          updatePitch();  // Actualizar el pitch de los audios
-//-------------------------------------------------------------------pitch-------------------------------------------------
-          break;
-        }
-      }
-    }
-  } 
-}
-
-void guardarRespuestas() {
-  String archivoNombre = fileNames[preguntaActual];
-
-  // Convertir respuestas en una cadena
-  String[] contenido = new String[4];
-  for (int i = 0; i < 4; i++) {
-    contenido[i] = str(respuestas[preguntaActual][i]);
-  }
-
-  // Guardar el contenido en el archivo
-  saveStrings(archivoNombre, contenido);
-}
-
-void cargarRespuestasPrevias() {
-  for (int i = 0; i < preguntas.length; i++) {
-    String archivoNombre = fileNames[i];
-    String[] contenido = loadStrings(archivoNombre);
-
-    if (contenido != null && contenido.length == 4) {
-      for (int j = 0; j < 4; j++) {
-        respuestas[i][j] = int(contenido[j]);
-      }
-      totalRespuestas[i] = respuestas[i][0] + respuestas[i][1] + respuestas[i][2] + respuestas[i][3];
-    }
-  }
-}
 
 void reproducirMusica(){
   for (int i = 0; i < players.length; i++) {
